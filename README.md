@@ -4,10 +4,11 @@ Detecting wind turbine failures **before they happen** using classical machine
 learning on real industrial SCADA sensor data — with rigorous, leakage-safe
 validation on turbines the models have never seen.
 
-> **Headline result:** No single method predicts every fault. But **supervised
-> learning and anomaly detection are complementary** — combined, they flag rising
-> risk before **all 12 real faults** on held-out turbines, each traced to the
-> correct failing component via SHAP.
+> **Headline result:** trained on 4 turbines and tested on the 5th, rotating
+> through all five, LightGBM reaches a mean PR-AUC of 0.099 against a no-skill
+> rate of 0.017. That is a weak but real signal, useful for deciding which
+> turbines to inspect first, not for raising alarms. It is uneven: on one of the
+> five turbines (asset 10) every model scored below that turbine's no-skill rate.
 
 ---
 
@@ -79,33 +80,62 @@ Model progression on leave-turbines-out folds (metric: PR-AUC, baseline 0.017):
 | XGBoost | 0.088 | 5× |
 | **LightGBM** | **0.099** | **6×** |
 
-Per-fault detectability revealed the real story — **gearbox and mechanical faults are
-predictable (11–21× lift over baseline); generator-bearing faults are not** (the two
-examples behave oppositely, so no learnable pattern exists).
+The mean hides a lot of spread between turbines. LightGBM's PR-AUC per held-out
+turbine, against that turbine's own positive rate:
 
-### 4. Anomaly detection catches what supervision misses
+| Test turbine | Positive rate | LightGBM PR-AUC |
+|---|---|---|
+| 21 | 0.019 | 0.287 |
+| 11 | 0.010 | 0.074 |
+| 0 | 0.016 | 0.069 |
+| 13 | 0.011 | 0.045 |
+| 10 | 0.025 | 0.020 |
 
-Trained on normal operation only, evaluated leave-turbines-out:
+Turbine 21 carries most of the average. On turbine 10 the model does worse than
+chance, and so do logistic regression, Random Forest and XGBoost. Scored on all
+turbines pooled together instead of averaged per fold, LightGBM's PR-AUC is 0.064.
 
-| Method | Faults detected (event-level) |
-|---|---|
-| Supervised (LightGBM) | 9 / 12 |
-| Isolation Forest (global) | 6 / 12 |
-| Local Outlier Factor (local) | 2 / 12 |
-| **Combined (any method)** | **12 / 12** |
+By fault type, gearbox bearings (21x over the no-skill rate) and gearbox
+failures (13x) score best, then the transformer fault (11x). Hydraulic faults
+reach 4.7x, and the two generator-bearing faults show no signal (0.8x) because
+they behave in opposite ways. These lifts are measured against
+normal-operation rows only, and the transformer and gearbox-bearing types have
+one event each, so treat them as hints, not results.
 
-The methods are **complementary**: supervised learns consistent signatures (gearbox);
-anomaly detection flags deviations without needing fault examples (the
-generator-bearing fault supervised missed entirely). **Different fault mechanisms
-require different detection strategies** — this is the project's central finding.
+### 4. Anomaly detection, and why event counts are not the result
 
-### 5. Explainability — the model reasons about the right components
+Isolation Forest and Local Outlier Factor were trained on normal operation only
+and evaluated the same leave-one-turbine-out way.
 
-SHAP confirms the model learned real physics: top features are 24-hour rolling
-temperatures of the components that fail, and engineered features dominate raw
-sensors. For the **transformer failure**, the #1 risk driver was the **transformer's
-own temperature** — the model localises to the correct component, turning a risk
-score into a maintenance instruction.
+The notebooks count a fault as "detected" when a method's average score inside
+the fault window (24 hours before the event starts, through to its end) is
+higher than outside it, by any amount. By that rule LightGBM detects 9 of 12
+faults, Isolation Forest 6, LOF 2, and at least one of the three catches all
+12. That rule is too weak to mean much. I scored three random signals the same
+way, and together they "caught" between 9 and 12 of the 12 faults, about 10 on
+average. Every Isolation Forest ratio is between 0.97 and 1.06, which is
+noise. The window also includes the event period itself, so this is not a
+measure of how early a fault is flagged.
+
+What does stand out is the size of the separation for some faults. LightGBM's
+score is at least 5x higher inside the window than outside for five faults (one
+of the two gearbox faults, the gearbox-bearing fault, the transformer fault and
+two hydraulic faults). For generator-bearing fault 40, where LightGBM's ratio is
+0.02, LOF gives the clearest signal (1.86x). That suggests different fault types
+may need different detectors, but with 12 events it is a lead to follow up, not
+a finding.
+
+### 5. Explainability
+
+SHAP was run on the final LightGBM model, which was trained on all five turbines.
+Its top features are 24-hour rolling temperatures of the components that fail,
+and engineered features rank above raw sensors.
+
+For the transformer failure, the top risk driver is the transformer's own
+temperature. That is a sensible thing to have learned, but it is not proof that
+the model can locate a new transformer fault: this is the only transformer
+fault in the data, and it was part of the final model's training set. The other
+11 faults were not traced to a component individually.
 
 ![SHAP summary](reports/figures/08_shap_summary.png)
 
@@ -133,7 +163,7 @@ Raw SCADA + fault logbook
    05  Target + validation  (binary target from event windows; leave-turbines-out folds)
         │
    06  Classification       (LogReg → RF → XGBoost → LightGBM)
-   07  Anomaly detection    (Isolation Forest + LOF — complementary coverage)
+   07  Anomaly detection    (Isolation Forest + LOF)
    08  SHAP explainability  (per-component attribution)
    09  Risk scoring         (fused score → maintenance priority ranking)
 ```
